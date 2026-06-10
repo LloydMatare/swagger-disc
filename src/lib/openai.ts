@@ -53,8 +53,7 @@ export async function generateArchitecture({
   });
 
   if (!res.ok) {
-    const detail = await res.text().catch(() => '');
-    throw new Error(`OpenAI request failed (${res.status} ${res.statusText}). ${detail}`.trim());
+    throw new Error(await describeError(res, model || 'gpt-4o-mini'));
   }
 
   const json = (await res.json()) as {
@@ -70,5 +69,39 @@ export async function generateArchitecture({
     return JSON.parse(content) as ArchitectureDoc;
   } catch {
     throw new Error('Could not parse the model response as JSON.');
+  }
+}
+
+/** Build a friendly, actionable message from a failed OpenAI response. */
+async function describeError(res: Response, model: string): Promise<string> {
+  const raw = await res.text().catch(() => '');
+  let code = '';
+  let message = '';
+  try {
+    const parsed = JSON.parse(raw) as { error?: { code?: string; message?: string } };
+    code = parsed.error?.code ?? '';
+    message = parsed.error?.message ?? '';
+  } catch {
+    message = raw;
+  }
+
+  switch (res.status) {
+    case 401:
+      return 'OpenAI rejected your API key (401). Check the key in the extension options.';
+    case 403:
+      return `OpenAI denied access (403). Your key may not have access to "${model}", or your region is unsupported. ${message}`.trim();
+    case 404:
+      return `Model "${model}" was not found (404). Pick a different model in the extension options. ${message}`.trim();
+    case 429:
+      if (code === 'insufficient_quota') {
+        return 'OpenAI quota exceeded (429): your account has no remaining credits/quota. Add billing or credits at platform.openai.com (Billing), or point the API base URL at a proxy with quota. This is an account/billing issue, not an extension bug.';
+      }
+      return 'OpenAI rate limit hit (429). Wait a few seconds and try again.';
+    case 500:
+    case 502:
+    case 503:
+      return `OpenAI is temporarily unavailable (${res.status}). Try again shortly.`;
+    default:
+      return `OpenAI request failed (${res.status} ${res.statusText}). ${code ? `[${code}] ` : ''}${message}`.trim();
   }
 }
